@@ -1,6 +1,10 @@
-import { downloadMediaMessage, generateWAMessageFromContent, proto } from '@whiskeysockets/baileys'
+import { 
+  downloadMediaMessage, 
+  generateWAMessageFromContent, 
+  proto, 
+  prepareWAMessageMedia 
+} from '@whiskeysockets/baileys'
 
-// 🚀 1 SECOND DELAY ADDED
 const delay = ms => new Promise(r => setTimeout(r, ms))
 
 function toSmallCaps(text) {
@@ -15,7 +19,6 @@ function toSmallCaps(text) {
   return String(text || '').toLowerCase().split('').map(c => map[c] || c).join('')
 }
 
-// Unwrap message to find the actual media or text
 function unwrapMessage(message) {
   let m = message
   for (let i = 0; i < 5; i++) {
@@ -42,7 +45,6 @@ export default {
     let targetArg = String(args[0] || '').trim()
     let textArg = args.slice(1).join(' ').trim()
 
-    // If no target is provided but a message is quoted, default to 'all'
     if (!targetArg) {
       if (quotedMessage) {
         targetArg = 'all'
@@ -65,28 +67,41 @@ export default {
 
     // 1. Prepare the Content
     let innerContent = null
-    let isMedia = false
-    let mediaType = ''
 
     if (quotedMessage) {
       const unwrapped = unwrapMessage(quotedMessage)
-      mediaType = Object.keys(unwrapped || {})[0]
+      const mediaType = Object.keys(unwrapped || {})[0]
 
       if (['imageMessage', 'videoMessage', 'audioMessage'].includes(mediaType)) {
-        isMedia = true
-        await sock.sendMessage(jid, { text: `⏳ *${toSmallCaps('downloading media...')}*` }, { quoted: message })
+        await sock.sendMessage(jid, { text: `⏳ *${toSmallCaps('downloading and re-uploading media...')}*` }, { quoted: message })
         try {
+          // 1. Download the buffer
           const buffer = await downloadMediaMessage(
             { message: quotedMessage },
             'buffer',
             {},
             { logger: console, reuploadRequest: sock.updateMediaMessage }
           )
-          innerContent = { [mediaType]: { ...unwrapped[mediaType], caption: textArg || unwrapped[mediaType].caption } }
+          
+          // 2. Prepare media for upload (this fixes the ViewOnce issue)
+          const mediaKey = mediaType.replace('Message', '') // image, video, audio
+          const mediaMsg = await prepareWAMessageMedia(
+            { [mediaKey]: buffer }, 
+            { upload: sock.waUploadToServer }
+          )
+
+          // 3. Add viewOnce and caption to the newly uploaded media
+          const finalMedia = mediaMsg[mediaType]
+          finalMedia.viewOnce = true
+          finalMedia.caption = textArg || unwrapped[mediaType].caption || ''
+
+          innerContent = { [mediaType]: finalMedia }
         } catch (err) {
-          return sock.sendMessage(jid, { text: `❌ *${toSmallCaps('failed to download media. it might be expired.')}*` }, { quoted: message })
+          console.error('[SENDVV] Upload failed:', err)
+          return sock.sendMessage(jid, { text: `❌ *${toSmallCaps('failed to prepare media.')}*` }, { quoted: message })
         }
       } else {
+        // It's a text message
         const quotedText = unwrapped.conversation || unwrapped.extendedTextMessage?.text || ''
         innerContent = { extendedTextMessage: { text: textArg || quotedText } }
       }
@@ -118,7 +133,6 @@ export default {
         return sock.sendMessage(jid, { text: `❌ *${toSmallCaps('failed to join group')}*` }, { quoted: message })
       }
     } else {
-      // Number or JID
       if (targetArg.includes('@')) {
         targets = [targetArg]
       } else {
@@ -160,7 +174,6 @@ export default {
         failed++
       }
       
-      // 🚀 1 SECOND DELAY
       await delay(1000)
     }
 
