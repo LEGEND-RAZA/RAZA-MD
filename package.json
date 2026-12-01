@@ -8,11 +8,11 @@
     "start": "node --env-file=config.env index.js"
   },
   "engines": {
-    "node": ">=20.6.0"
+    "node": "20.x"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "github:kobie3717/Baileys.git#fix/405-platform-macos",
     "axios": "^1.7.9",
     "dotenv": "^17.4.0",
     "edge-tts-universal": "^1.4.0",
