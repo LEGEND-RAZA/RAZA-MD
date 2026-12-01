@@ -3,7 +3,8 @@ import makeWASocket, {
   DisconnectReason,
   useMultiFileAuthState,
   makeCacheableSignalKeyStore,
-  jidNormalizedUser
+  jidNormalizedUser,
+  fetchLatestWaWebVersion // 🚀 ADDED: Fetch latest version to fix 405
 } from '@whiskeysockets/baileys'
 
 import { Boom } from '@hapi/boom'
@@ -539,6 +540,13 @@ async function onConnectionUpdate(gen, s, update) {
       error?.output?.statusCode ?? (error ? new Boom(error)?.output?.statusCode : undefined)
     console.error(`[WA] Connection closed. Code: ${statusCode || 'unknown'}`)
 
+    // 🚀 FIX: Stop retrying on 405 (Connection Failure / Blocked by WhatsApp)
+    if (statusCode === 405) {
+      halted = true
+      console.error('[WA] Connection Failure (405). WhatsApp is blocking the connection. Please update Baileys or check your platform settings.')
+      return
+    }
+
     if (statusCode === DisconnectReason.loggedOut) {
       halted = true
       console.error('[WA] Session logged out.')
@@ -592,13 +600,23 @@ async function createSocket() {
   const gen = ++socketGen
   disposeSocket(sock)
 
+  // 🚀 FIX: Fetch the latest WhatsApp Web version to avoid 405 errors
+  let version
+  try {
+    const { version: latestVersion, isLatest } = await fetchLatestWaWebVersion()
+    if (isLatest) version = latestVersion
+  } catch (err) {
+    console.error('[WA] Failed to fetch latest version, falling back to default.', err.message)
+  }
+
   const s = makeWASocket({
     auth: {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, logger)
     },
+    version, // 🚀 Passed version
     logger,
-    browser: Browsers.ubuntu('Chrome'),
+    browser: Browsers.macOS('Chrome'), // 🚀 FIX: Changed from ubuntu to macOS
     markOnlineOnConnect: false,
     syncFullHistory: false,
     generateHighQualityLinkPreview: false,
