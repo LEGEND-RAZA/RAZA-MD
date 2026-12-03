@@ -42,12 +42,12 @@
     "DB_HOST": {
       "description": "Aiven MySQL database host",
       "required": true,
-      "value": "mysql-5075843-innoxcentraza51-73a9.h.aivencloud.com"
+      "value": "mysql-fabc3cb-innoxcentraza50-800d.e.aivencloud.com"
     },
     "DB_PORT": {
       "description": "Aiven MySQL database port",
       "required": true,
-      "value": "26508"
+      "value": "15904"
     },
     "DB_NAME": {
       "description": "Aiven MySQL database name",
@@ -62,7 +62,7 @@
     "DB_PASSWORD": {
       "description": "Aiven MySQL database password",
       "required": true,
-      "value": "AVNS_rbT-nrEagWymCXaFTHz"
+      "value": "AVNS_EomtqIx4pNFvaHGTdEt"
     }
   },
   "formation": {
