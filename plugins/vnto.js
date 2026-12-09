@@ -52,8 +52,9 @@ function toByteArray(source) {
   return null
 }
 
+// 🚀 FIX: Always return a Buffer, not Uint8Array
 function passthrough64(arr) {
-  const out = new Uint8Array(64)
+  const out = Buffer.alloc(64)
   for (let i = 0; i < 64; i++) {
     const v = Number(arr[i])
     out[i] = Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0
@@ -63,7 +64,7 @@ function passthrough64(arr) {
 
 function resampleTo64(arr) {
   if (!arr || !arr.length) return null
-  const out = new Uint8Array(64)
+  const out = Buffer.alloc(64)
   const n = arr.length
   for (let i = 0; i < 64; i++) {
     const pos = (i / 63) * (n - 1)
@@ -77,7 +78,7 @@ function resampleTo64(arr) {
 }
 
 function synthesizeWaveform() {
-  const out = new Uint8Array(64)
+  const out = Buffer.alloc(64)
   const baseAmp = 25 + Math.random() * 55
   const activity = 0.5 + Math.random() * 0.5
   for (let i = 0; i < 64; i++) {
@@ -153,11 +154,13 @@ async function deriveWaveformFromAudio(audioBuffer) {
 
     if (maxPeak === 0) return null
 
-    const out = new Uint8Array(64)
+    // 🚀 FIX: Return a Buffer and ensure minimum height for visibility
+    const out = Buffer.alloc(64)
     for (let i = 0; i < 64; i++) {
       let ratio = peaks[i] / maxPeak
-      ratio = Math.pow(ratio, 0.6) // Natural looking bars
-      out[i] = Math.max(1, Math.min(100, Math.round(ratio * 100)))
+      ratio = Math.pow(ratio, 0.6) // Natural looking curve
+      // Ensure the bar is at least 10 pixels high so it's not a flat line
+      out[i] = Math.max(10, Math.min(100, Math.round(ratio * 100)))
     }
     return out
   } finally {
@@ -168,18 +171,15 @@ async function deriveWaveformFromAudio(audioBuffer) {
 async function buildWaveform(audioBuffer, sourceWaveform) {
   const srcArr = toByteArray(sourceWaveform)
 
-  // 1. Try to use original
   if (srcArr && srcArr.length === 64) {
     return passthrough64(srcArr)
   }
 
-  // 2. Try to resample original
   if (srcArr && srcArr.length > 1) {
     const r = resampleTo64(srcArr)
     if (r) return r
   }
 
-  // 3. Generate from audio
   try {
     const derived = await deriveWaveformFromAudio(audioBuffer)
     if (derived) return derived
@@ -187,7 +187,6 @@ async function buildWaveform(audioBuffer, sourceWaveform) {
     console.error('[VTO] waveform derive failed:', e?.message || e)
   }
 
-  // 4. Random fallback
   return synthesizeWaveform()
 }
 
@@ -231,6 +230,7 @@ export default {
       await sock.sendPresenceUpdate('recording', target)
       await new Promise(resolve => setTimeout(resolve, originalSeconds * 1000))
 
+      // 🚀 Build waveform as a Buffer
       const waveform = await buildWaveform(buffer, audio.waveform)
 
       const voiceMessage = {
@@ -238,13 +238,12 @@ export default {
         mimetype: audio.mimetype || 'audio/ogg; codecs=opus',
         ptt: true,
         seconds: originalSeconds,
-        waveform
+        waveform: waveform // Must be Buffer
       }
 
       await sock.sendMessage(target, voiceMessage)
       await sock.sendPresenceUpdate('paused', target)
 
-      // 🚀 CLEAN STATUS MESSAGE (Removed "WAVEFORM: generated")
       await sock.sendMessage(
         chatJid,
         {
