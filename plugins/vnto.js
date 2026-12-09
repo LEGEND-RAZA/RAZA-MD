@@ -39,24 +39,15 @@ function unwrapMessage(message) {
  * ==============================
  * WAVEFORM BUILDERS
  * ==============================
- * WhatsApp renders the voice-bubble bars from a 64-byte array. Every byte
- * is one bar height (0–255, WA scales internally).
- *
- * PRIORITY:
- *   1. Source waveform — pass through VERBATIM when length is 64.
- *      This is the exact waveform the sender's phone shows, so the
- *      forwarded voice looks identical to the original.
- *   2. Source waveform with wrong length — resample (no strips, no clamps).
- *   3. ffmpeg-derived from the decoded audio (unique per voice).
- *   4. Synthesized random (last resort only).
  */
-
 function toByteArray(source) {
   if (!source) return null
   try {
     if (Buffer.isBuffer(source)) return Array.from(source)
     if (source instanceof Uint8Array) return Array.from(source)
     if (Array.isArray(source)) return source.map(Number)
+    // 🚀 FIX: Handle base64 strings if Baileys returns it as a string
+    if (typeof source === 'string') return Array.from(Buffer.from(source, 'base64'))
     if (typeof source === 'object' && typeof source.length === 'number') {
       return Array.from(source).map(Number)
     }
@@ -65,13 +56,10 @@ function toByteArray(source) {
 }
 
 function passthrough64(arr) {
-  // Byte-for-byte copy — no clamping, no smoothing, no stripping.
   const out = new Uint8Array(64)
   for (let i = 0; i < 64; i++) {
     const v = Number(arr[i])
-    out[i] = Number.isFinite(v)
-      ? Math.max(0, Math.min(255, Math.round(v)))
-      : 0
+    out[i] = Number.isFinite(v) ? Math.max(0, Math.min(255, Math.round(v))) : 0
   }
   return out
 }
@@ -105,10 +93,6 @@ function synthesizeWaveform() {
   return out
 }
 
-/*
- * Decode audio via ffmpeg to raw 16-bit mono PCM @ 8 kHz, then take the
- * peak per 64th of the duration. Used only when source waveform is missing.
- */
 async function deriveWaveformFromAudio(audioBuffer) {
   if (!ffmpegPath) throw new Error('ffmpeg-static binary not found')
 
@@ -174,7 +158,10 @@ async function deriveWaveformFromAudio(audioBuffer) {
 
     const out = new Uint8Array(64)
     for (let i = 0; i < 64; i++) {
-      out[i] = Math.max(1, Math.min(100, Math.round((peaks[i] / maxPeak) * 100)))
+      let ratio = peaks[i] / maxPeak
+      // 🚀 FIX: Apply a power curve so the generated waveform looks more natural (not flat)
+      ratio = Math.pow(ratio, 0.6) 
+      out[i] = Math.max(1, Math.min(100, Math.round(ratio * 100)))
     }
     return out
   } finally {
@@ -185,27 +172,22 @@ async function deriveWaveformFromAudio(audioBuffer) {
 async function buildWaveform(audioBuffer, sourceWaveform) {
   const srcArr = toByteArray(sourceWaveform)
 
-  // 1. Source present, already 64 bytes — use verbatim. Byte-for-byte
-  //    the same waveform the sender's phone displays.
   if (srcArr && srcArr.length === 64) {
-    return { waveform: passthrough64(srcArr), source: 'original-64' }
+    return { waveform: passthrough64(srcArr), source: 'original' }
   }
 
-  // 2. Source present but a different length — resample without stripping.
   if (srcArr && srcArr.length > 1) {
     const r = resampleTo64(srcArr)
     if (r) return { waveform: r, source: 'original-resampled' }
   }
 
-  // 3. No source — derive from the decoded audio.
   try {
     const derived = await deriveWaveformFromAudio(audioBuffer)
-    if (derived) return { waveform: derived, source: 'derived' }
+    if (derived) return { waveform: derived, source: 'generated' }
   } catch (e) {
     console.error('[VTO] waveform derive failed:', e?.message || e)
   }
 
-  // 4. Nothing worked — random fallback.
   return { waveform: synthesizeWaveform(), source: 'synthesized' }
 }
 
@@ -221,29 +203,17 @@ export default {
     const target = normalizeJid(args?.[0])
 
     if (!target) {
-      return await sock.sendMessage(
-        chatJid,
-        { text: '❌ ᴘʟᴇᴀsᴇ ᴘʀᴏᴠɪᴅᴇ ᴀ ᴠᴀʟɪᴅ ɴᴜᴍʙᴇʀ ᴏʀ ɢʀᴏᴜᴘ ᴊɪᴅ.' },
-        { quoted: message }
-      )
+      return await sock.sendMessage(chatJid, { text: '❌ ᴘʟᴇᴀsᴇ ᴘʀᴏᴠɪᴅᴇ ᴀ ᴠᴀʟɪᴅ ɴᴜᴍʙᴇʀ ᴏʀ ɢʀᴏᴜᴘ ᴊɪᴅ.' }, { quoted: message })
     }
 
     const quoted = getQuotedMessage(message)
     if (!quoted) {
-      return await sock.sendMessage(
-        chatJid,
-        { text: '❌ ʀᴇᴘʟʏ ᴛᴏ ᴀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ.' },
-        { quoted: message }
-      )
+      return await sock.sendMessage(chatJid, { text: '❌ ʀᴇᴘʟʏ ᴛᴏ ᴀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ.' }, { quoted: message })
     }
 
     const audioMessage = unwrapMessage(quoted)
     if (!audioMessage) {
-      return await sock.sendMessage(
-        chatJid,
-        { text: '❌ ᴛʜᴇ ʀᴇᴘʟɪᴇᴅ ᴍᴇssᴀɢᴇ ɪs ɴᴏᴛ ᴀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ.' },
-        { quoted: message }
-      )
+      return await sock.sendMessage(chatJid, { text: '❌ ᴛʜᴇ ʀᴇᴘʟɪᴇᴅ ᴍᴇssᴀɢᴇ ɪs ɴᴏᴛ ᴀ ᴠᴏɪᴄᴇ ɴᴏᴛᴇ.' }, { quoted: message })
     }
 
     const audio = audioMessage.audioMessage
