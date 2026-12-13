@@ -1,8 +1,13 @@
 import {
   generateWAMessageFromContent,
   generateMessageID,
-  proto
+  proto,
+  prepareWAMessageMedia,
+  downloadMediaMessage
 } from '@whiskeysockets/baileys'
+
+// 🚀 YOUR CUSTOM BACKGROUND IMAGE URL
+const DEFAULT_BG_URL = 'https://files.catbox.moe/7wimlh.jpeg'
 
 function unwrap(m) {
   let cur = m
@@ -34,7 +39,7 @@ function getQuotedText(quotedMessage) {
 export default {
   command: ['tpay'],
   category: 'owner',
-  description: 'Send a fake payment request',
+  description: 'Send a fake payment request with a custom background',
 
   async run({ sock, message, args, isOwner, quotedMessage }) {
     const jid = message?.key?.remoteJid
@@ -42,11 +47,7 @@ export default {
 
     try {
       if (!isOwner) {
-        return sock.sendMessage(
-          jid,
-          { text: '❌ ᴏɴʟʏ ᴛʜᴇ ʙᴏᴛ ᴏᴡɴᴇʀ ᴄᴀɴ ᴜꜱᴇ ᴛʜɪꜱ ᴄᴏᴍᴍᴀɴᴅ.' },
-          { quoted: message }
-        )
+        return sock.sendMessage(jid, { text: '❌ ᴏɴʟʏ ᴛʜᴇ ʙᴏᴛ ᴏᴡɴᴇʀ ᴄᴀɴ ᴜꜱᴇ ᴛʜɪꜱ ᴄᴏᴍᴍᴀɴᴅ.' }, { quoted: message })
       }
 
       let targetJid = null
@@ -70,16 +71,7 @@ export default {
 
       let finalText = customText || quotedText
       if (!finalText) {
-        return sock.sendMessage(
-          jid,
-          {
-            text:
-              'ᴜꜱᴀɢᴇ:\n\n' +
-              '• *.ᴘᴀʏ <ᴛᴇxᴛ>* → ꜱᴇɴᴅ ᴛᴏ ᴀʟʟ ɢʀᴏᴜᴘꜱ\n' +
-              '• *.ᴘᴀʏ <ɢʀᴏᴜᴘ_ᴊɪᴅ> <ᴄᴏᴜɴᴛ>* → ꜱᴇɴᴅ ᴛᴏ ꜱᴘᴇᴄɪꜰɪᴄ ɢʀᴏᴜᴘ'
-          },
-          { quoted: message }
-        )
+        return sock.sendMessage(jid, { text: 'ᴜꜱᴀɢᴇ:\n\n• *.ᴘᴀʏ <ᴛᴇxᴛ>* → ꜱᴇɴᴅ ᴛᴏ ᴀʟʟ ɢʀᴏᴜᴘꜱ\n• *.ᴘᴀʏ <ɢʀᴏᴜᴘ_ᴊɪᴅ> <ᴄᴏᴜɴᴛ>* → ꜱᴇɴᴅ ᴛᴏ ꜱᴘᴇᴄɪꜰɪᴄ ɢʀᴏᴜᴘ\n• *ʀᴇᴘʟʏ ᴛᴏ ᴀɴ ɪᴍᴀɢᴇ ᴡɪᴛʜ .ᴘᴀʏ* → ᴜꜱᴇ ɪᴛ ᴀꜱ ʙᴀᴄᴋɢʀᴏᴜɴᴅ' }, { quoted: message })
       }
 
       let targets = []
@@ -96,47 +88,98 @@ export default {
         return sock.sendMessage(jid, { text: '❌ ɴᴏ ɢʀᴏᴜᴘꜱ ꜰᴏᴜɴᴅ.' }, { quoted: message })
       }
 
+      // 🚀 PREPARE BACKGROUND IMAGE
+      let bgMedia = null
+      await sock.sendMessage(jid, { text: '⏳ ᴜᴘʟᴏᴀᴅɪɴɢ ʙᴀᴄᴋɢʀᴏᴜɴᴅ...' }, { quoted: message })
+
+      try {
+        let buffer = null
+        
+        // Check if user replied to an image
+        const inner = unwrap(quotedMessage)
+        if (inner?.imageMessage) {
+          buffer = await downloadMediaMessage(
+            { message: quotedMessage },
+            'buffer',
+            {},
+            { logger: console, reuploadRequest: sock.updateMediaMessage }
+          )
+        } else {
+          // 🚀 Use the Default URL
+          const res = await fetch(DEFAULT_BG_URL, { signal: AbortSignal.timeout(15000) })
+          if (!res.ok) throw new Error('Failed to fetch default background')
+          buffer = Buffer.from(await res.arrayBuffer())
+        }
+
+        if (buffer) {
+          const uploaded = await prepareWAMessageMedia(
+            { image: buffer },
+            { upload: sock.waUploadToServer }
+          )
+          bgMedia = uploaded.imageMessage
+        }
+      } catch (err) {
+        console.error('[PAY] Background upload failed:', err.message)
+      }
+
       const totalMessages = targets.length * count
-      await sock.sendMessage(
-        jid,
-        { text: `📢 ꜱᴇɴᴅɪɴɢ ᴘᴀʏᴍᴇɴᴛ (${totalMessages} ᴛᴏᴛᴀʟ)...` },
-        { quoted: message }
-      )
+      await sock.sendMessage(jid, { text: `📢 ꜱᴇɴᴅɪɴɢ ᴘᴀʏᴍᴇɴᴛ (${totalMessages} ᴛᴏᴛᴀʟ)...` }, { quoted: message })
 
       let success = 0
       let failed = 0
       const botJid = sock.user.id.split(':')[0] + '@s.whatsapp.net'
 
-      // 🚀 FIXED PAYLOAD (USD, no white box, string amounts)
-      const buildPayProto = (participants) => ({
-        requestPaymentMessage: {
-          currencyCodeIso4217: 'USD', // USD for $
-          amount1000: '5000000', // 5000.00 (Must be string)
-          requestFrom: botJid,
-          noteMessage: {
-            extendedTextMessage: {
-              text: finalText,
-              contextInfo: { mentionedJid: participants }
+      const buildPayProto = (participants, backgroundImage) => {
+        let bgObject = { id: 'DEFAULT' }
+
+        // 🚀 INJECT CUSTOM IMAGE INTO BACKGROUND
+        if (backgroundImage) {
+          bgObject = {
+            id: 'custom_bg_' + Date.now(),
+            type: 2, // 2 = CUSTOM
+            fileLength: Number(backgroundImage.fileLength) || 0,
+            width: backgroundImage.width || 512,
+            height: backgroundImage.height || 512,
+            mimetype: backgroundImage.mimetype || 'image/jpeg',
+            mediaData: {
+              fileSha256: backgroundImage.fileSha256,
+              mediaKey: backgroundImage.mediaKey,
+              fileEncSha256: backgroundImage.fileEncSha256,
+              directPath: backgroundImage.directPath,
+              mediaKeyTimestamp: backgroundImage.mediaKeyTimestamp,
+              url: backgroundImage.url
             }
-          },
-          expiryTimestamp: '0',
-          amount: {
-            value: '5000000', // Must be string
-            offset: 1000,
-            currencyCode: 'USD'
-          },
-          background: { 
-            id: 'DEFAULT' // Removed placeholderArgb to prevent the white box
           }
         }
-      })
+
+        return {
+          requestPaymentMessage: {
+            currencyCodeIso4217: 'USD',
+            amount1000: '5000000',
+            requestFrom: botJid,
+            noteMessage: {
+              extendedTextMessage: {
+                text: finalText,
+                contextInfo: { mentionedJid: participants }
+              }
+            },
+            expiryTimestamp: '0',
+            amount: {
+              value: '5000000',
+              offset: 1000,
+              currencyCode: 'USD'
+            },
+            background: bgObject
+          }
+        }
+      }
 
       for (const group of targets) {
         const participants = (group.participants || []).map(p => p.id).filter(Boolean)
         
         for (let i = 0; i < count; i++) {
           try {
-            const payProto = buildPayProto(participants)
+            const payProto = buildPayProto(participants, bgMedia)
             const msg = generateWAMessageFromContent(
               group.id,
               proto.Message.fromObject(payProto),
@@ -157,23 +200,11 @@ export default {
         }
       }
 
-      await sock.sendMessage(
-        jid,
-        {
-          text:
-            `✅ ꜱᴜᴄᴄᴇꜱꜱ: ${success}\n` +
-            `❌ ꜰᴀɪʟᴇᴅ: ${failed}`
-        },
-        { quoted: message }
-      )
+      await sock.sendMessage(jid, { text: `✅ ꜱᴜᴄᴄᴇꜱꜱ: ${success}\n❌ ꜰᴀɪʟᴇᴅ: ${failed}` }, { quoted: message })
     } catch (e) {
       console.error('[PAY] Command failed:', e?.stack || e?.message || e)
       try {
-        await sock.sendMessage(
-          jid,
-          { text: `❌ ᴘᴀʏ ꜰᴀɪʟᴇᴅ\n\n${e?.message || e}` },
-          { quoted: message }
-        )
+        await sock.sendMessage(jid, { text: `❌ ᴘᴀʏ ꜰᴀɪʟᴇᴅ\n\n${e?.message || e}` }, { quoted: message })
       } catch {}
     }
   }
