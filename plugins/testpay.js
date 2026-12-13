@@ -34,7 +34,7 @@ function getQuotedText(quotedMessage) {
 }
 
 export default {
-  command: ['pay'],
+  command: ['tpay'],
   category: 'owner',
   description: 'Send a fake payment request',
 
