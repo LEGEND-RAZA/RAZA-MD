@@ -4,7 +4,6 @@ import {
   proto
 } from '@whiskeysockets/baileys'
 
-// Helper to unwrap nested messages
 function unwrap(m) {
   let cur = m
   for (let i = 0; i < 8; i++) {
@@ -20,7 +19,6 @@ function unwrap(m) {
   return cur
 }
 
-// Extract raw text from a quoted message
 function getQuotedText(quotedMessage) {
   if (!quotedMessage) return null
   const inner = unwrap(quotedMessage)
@@ -55,11 +53,10 @@ export default {
       let count = 1
       let textArgs = []
 
-      // Parse Arguments (Target JID & Count)
       if (args[0] && args[0].endsWith('@g.us')) {
         targetJid = args[0]
         if (args[1] && !isNaN(Number(args[1]))) {
-          count = Math.min(Number(args[1]), 500) // Max 500 to prevent extreme spam
+          count = Math.min(Number(args[1]), 500)
           textArgs = args.slice(2)
         } else {
           textArgs = args.slice(1)
@@ -79,14 +76,12 @@ export default {
             text:
               'ᴜꜱᴀɢᴇ:\n\n' +
               '• *.ᴘᴀʏ <ᴛᴇxᴛ>* → ꜱᴇɴᴅ ᴛᴏ ᴀʟʟ ɢʀᴏᴜᴘꜱ\n' +
-              '• *.ᴘᴀʏ <ɢʀᴏᴜᴘ_ᴊɪᴅ> <ᴄᴏᴜɴᴛ>* → ꜱᴇɴᴅ ᴛᴏ ꜱᴘᴇᴄɪꜰɪᴄ ɢʀᴏᴜᴘ\n' +
-              '• *ʀᴇᴘʟʏ ᴛᴏ ᴀ ᴍᴇꜱꜱᴀɢᴇ ᴡɪᴛʜ .ᴘᴀʏ* → ꜱᴇɴᴅ ᴛʜᴇ ʀᴇᴘʟɪᴇᴅ ᴛᴇxᴛ'
+              '• *.ᴘᴀʏ <ɢʀᴏᴜᴘ_ᴊɪᴅ> <ᴄᴏᴜɴᴛ>* → ꜱᴇɴᴅ ᴛᴏ ꜱᴘᴇᴄɪꜰɪᴄ ɢʀᴏᴜᴘ'
           },
           { quoted: message }
         )
       }
 
-      // Determine Targets
       let targets = []
       if (targetJid) {
         targets = [{ id: targetJid, participants: [] }]
@@ -112,32 +107,30 @@ export default {
       let failed = 0
       const botJid = sock.user.id.split(':')[0] + '@s.whatsapp.net'
 
-      // 🚀 FIXED: Added requestFrom and proper background object
+      // 🚀 FIXED PAYLOAD (USD, no white box, string amounts)
       const buildPayProto = (participants) => ({
         requestPaymentMessage: {
-          currencyCodeIso4217: 'BRL',
-          amount1000: 5000000, // 5000.00 BRL
-          requestFrom: botJid, // The sender requesting the money
+          currencyCodeIso4217: 'USD', // USD for $
+          amount1000: '5000000', // 5000.00 (Must be string)
+          requestFrom: botJid,
           noteMessage: {
             extendedTextMessage: {
               text: finalText,
               contextInfo: { mentionedJid: participants }
             }
           },
-          expiryTimestamp: 0,
+          expiryTimestamp: '0',
           amount: {
-            value: 5000000,
+            value: '5000000', // Must be string
             offset: 1000,
-            currencyCode: 'BRL'
+            currencyCode: 'USD'
           },
           background: { 
-            id: 'DEFAULT', 
-            placeholderArgb: 0xFFF0F0F0 
+            id: 'DEFAULT' // Removed placeholderArgb to prevent the white box
           }
         }
       })
 
-      // Execution Loop
       for (const group of targets) {
         const participants = (group.participants || []).map(p => p.id).filter(Boolean)
         
@@ -159,7 +152,6 @@ export default {
 
           } catch (e) {
             failed++
-            // 🚀 FIXED: This will now print the exact error to your Heroku logs
             console.error(`[PAY] ✗ FAILED ${group.id} | ${i + 1}/${count}:`, e?.message || e)
           }
         }
