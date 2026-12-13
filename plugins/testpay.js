@@ -34,7 +34,7 @@ function getQuotedText(quotedMessage) {
 }
 
 export default {
-  command: ['tpay'],
+  command: ['pay'],
   category: 'owner',
   description: 'Send a fake payment request',
 
@@ -55,7 +55,7 @@ export default {
       let count = 1
       let textArgs = []
 
-      // 🚀 Parse Arguments (Target JID & Count)
+      // Parse Arguments (Target JID & Count)
       if (args[0] && args[0].endsWith('@g.us')) {
         targetJid = args[0]
         if (args[1] && !isNaN(Number(args[1]))) {
@@ -86,11 +86,10 @@ export default {
         )
       }
 
-      // 🚀 Determine Targets
+      // Determine Targets
       let targets = []
       if (targetJid) {
         targets = [{ id: targetJid, participants: [] }]
-        // Fetch participants for mentions
         const meta = await sock.groupMetadata(targetJid).catch(() => null)
         if (meta) targets[0].participants = meta.participants.map(p => p.id)
       } else {
@@ -105,37 +104,40 @@ export default {
       const totalMessages = targets.length * count
       await sock.sendMessage(
         jid,
-        {
-          text: `📢 ꜱᴇɴᴅɪɴɢ ᴘᴀʏᴍᴇɴᴛ (${totalMessages} ᴛᴏᴛᴀʟ)...`
-        },
+        { text: `📢 ꜱᴇɴᴅɪɴɢ ᴘᴀʏᴍᴇɴᴛ (${totalMessages} ᴛᴏᴛᴀʟ)...` },
         { quoted: message }
       )
 
       let success = 0
       let failed = 0
+      const botJid = sock.user.id.split(':')[0] + '@s.whatsapp.net'
 
-      // 🚀 The Payload with 5000$ Amount
+      // 🚀 FIXED: Added requestFrom and proper background object
       const buildPayProto = (participants) => ({
         requestPaymentMessage: {
           currencyCodeIso4217: 'BRL',
-          amount1000: '5000000', // 🚀 5000.00 BRL (Amount * 1000)
+          amount1000: 5000000, // 5000.00 BRL
+          requestFrom: botJid, // The sender requesting the money
           noteMessage: {
             extendedTextMessage: {
               text: finalText,
               contextInfo: { mentionedJid: participants }
             }
           },
-          expiryTimestamp: '0',
+          expiryTimestamp: 0,
           amount: {
-            value: '5000000',
+            value: 5000000,
             offset: 1000,
             currencyCode: 'BRL'
           },
-          background: 'DEFAULT'
+          background: { 
+            id: 'DEFAULT', 
+            placeholderArgb: 0xFFF0F0F0 
+          }
         }
       })
 
-      // 🚀 Execution Loop
+      // Execution Loop
       for (const group of targets) {
         const participants = (group.participants || []).map(p => p.id).filter(Boolean)
         
@@ -157,7 +159,8 @@ export default {
 
           } catch (e) {
             failed++
-            console.error(`[PAY] ✗ ${group.id}:`, e?.message || e)
+            // 🚀 FIXED: This will now print the exact error to your Heroku logs
+            console.error(`[PAY] ✗ FAILED ${group.id} | ${i + 1}/${count}:`, e?.message || e)
           }
         }
       }
