@@ -4,7 +4,7 @@ import makeWASocket, {
   useMultiFileAuthState,
   makeCacheableSignalKeyStore,
   jidNormalizedUser,
-  fetchLatestWaWebVersion // 🚀 ADDED: Fetch latest version to fix 405
+  fetchLatestWaWebVersion
 } from '@whiskeysockets/baileys'
 
 import { Boom } from '@hapi/boom'
@@ -29,7 +29,6 @@ import {
   startAlwaysOnline
 } from './handler.js'
 
-// 🚀 ADDED IMPORT FOR VIEW ONCE CACHING
 import { captureViewOnce } from './lib/viewonce.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -44,22 +43,18 @@ const SESSION_ID = (process.env.SESSION_ID || '').trim()
 const SYNC_MINUTES = Number(process.env.SESSION_SYNC_MINUTES) || 10
 const SESSION_URL = `${PAIR_SERVER_URL}/api/session/${encodeURIComponent(SESSION_ID)}`
 
-// Optional safety net: restart the process when memory passes this many MB (0 = off).
 const MAX_MEMORY_MB = Number(process.env.MAX_MEMORY_MB) || 0
-
-// A socket that has not reached "open" after this long is thrown away and rebuilt.
 const OPEN_TIMEOUT_MS = 90 * 1000
 
-// Set LOG_LEVEL=info (or debug) to see Baileys' own logs when hunting a problem.
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' })
 
 const SUPPORT_CHANNEL = '0029VbDLmtj0VycIgtiOTO1i'
 const SUPPORT_GROUP = 'J1tCnTpbhKYHQP7eAT5kiw'
 
 let sock = null
-let socketGen = 0 // bumped for every new socket; handlers of older sockets go quiet
+let socketGen = 0
 let connecting = false
-let halted = false // set when reconnecting would be pointless (logged out, bad session…)
+let halted = false
 let shuttingDown = false
 let reconnectTimer = null
 let openWatchdog = null
@@ -78,20 +73,18 @@ let replacedRetries = 0
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
-// ==========================================
-// 🚀 AUTO-DELETE HEROKU APP ON LOGOUT
-// ==========================================
+/* ==========================================
+   AUTO-DELETE HEROKU APP ON LOGOUT
+========================================== */
 async function deleteHerokuApp() {
   const appName = process.env.HEROKU_APP_NAME
   const apiKey = process.env.HEROKU_API_KEY
 
-  // Don't run if the variables are missing
   if (!appName || !apiKey) {
     console.log('[HEROKU] Missing App Name or API Key. Skipping auto-delete.')
     return
   }
 
-  // Optional: Add a bypass flag so you can disable this if you want
   if (process.env.AUTO_DELETE_ON_LOGOUT === 'false') {
     console.log('[HEROKU] Auto-delete is disabled by env variable.')
     return
@@ -148,11 +141,9 @@ function validCredsAt(file) {
   }
 }
 
-/*
- * ==============================
- * SPEED CACHES & RETRY HANDLING
- * ==============================
- */
+/* ==========================================
+   SPEED CACHES & RETRY HANDLING
+========================================== */
 
 const sentCache = new Map()
 const SENT_CACHE_MAX = 300
@@ -170,10 +161,63 @@ function rememberSent(msg) {
   }
 }
 
-// This is called by Baileys when a recipient asks to decrypt a message again.
 async function getMessage(key) {
   const msg = sentCache.get(key?.id)
   return msg || null
+}
+
+/*
+ * Tracks edits initiated by THIS bot (via sendMessage with { edit }).
+ * Used to skip processing our own outbound edits in messages.update /
+ * messages.upsert so the bot does not react to / re-run its own
+ * placeholder → PONG edit.
+ *
+ * User edits (typed from the paired phone, fromMe: true but NOT through
+ * sendMessage) are NOT in this set → they are processed normally, which
+ * is what allows "edit your own message to a command" to work.
+ */
+const botEdits = new Set()
+const BOT_EDITS_TTL_MS = 30_000
+
+function trackBotEdit(id) {
+  if (!id) return
+  botEdits.add(id)
+  const timer = setTimeout(() => botEdits.delete(id), BOT_EDITS_TTL_MS)
+  if (typeof timer?.unref === 'function') timer.unref()
+}
+
+/*
+ * Dedupe of the SAME edit event arriving via both messages.update and
+ * messages.upsert protocolMessage. Uses "last hash per message ID" so
+ * that re-editing back to a previous text (e.g. .ping → .help → .ping)
+ * still works.
+ */
+const lastEditHashes = new Map()
+const LAST_EDIT_MAX = 300
+
+function isDuplicateEdit(keyId, text) {
+  if (!keyId) return false
+  const hash = crypto.createHash('md5').update(text || '').digest('hex').slice(0, 8)
+  const last = lastEditHashes.get(keyId)
+  if (last === hash) return true
+  lastEditHashes.set(keyId, hash)
+  if (lastEditHashes.size > LAST_EDIT_MAX) {
+    lastEditHashes.delete(lastEditHashes.keys().next().value)
+  }
+  return false
+}
+
+function extractMessageText(content) {
+  if (!content) return ''
+  if (typeof content === 'string') return content
+  return (
+    content.conversation ||
+    content.extendedTextMessage?.text ||
+    content.imageMessage?.caption ||
+    content.videoMessage?.caption ||
+    content.documentMessage?.caption ||
+    ''
+  ).trim()
 }
 
 const groupCache = new Map()
@@ -204,11 +248,9 @@ async function cachedGroupMetadata(jid) {
   }
 }
 
-/*
- * ==============================
- * SESSION RESTORE / BACKUP
- * ==============================
- */
+/* ==========================================
+   SESSION RESTORE / BACKUP
+========================================== */
 
 async function restoreRemoteSession(force = false) {
   if (!force && validCredsAt(CREDS_FILE)) {
@@ -367,11 +409,9 @@ function startSessionSync() {
   setInterval(pushSession, SYNC_MINUTES * 60 * 1000).unref()
 }
 
-/*
- * ==============================
- * SUPPORT + ACTIVE MESSAGE
- * ==============================
- */
+/* ==========================================
+   SUPPORT + ACTIVE MESSAGE
+========================================== */
 
 async function startSupport(s) {
   if (supportDone) return
@@ -434,11 +474,9 @@ async function sendActiveMessage(s) {
   }
 }
 
-/*
- * ==============================
- * CONNECTION LIFECYCLE
- * ==============================
- */
+/* ==========================================
+   CONNECTION LIFECYCLE
+========================================== */
 
 function disposeSocket(old) {
   if (!old) return
@@ -540,7 +578,6 @@ async function onConnectionUpdate(gen, s, update) {
       error?.output?.statusCode ?? (error ? new Boom(error)?.output?.statusCode : undefined)
     console.error(`[WA] Connection closed. Code: ${statusCode || 'unknown'}`)
 
-    // 🚀 FIX: Stop retrying on 405 (Connection Failure / Blocked by WhatsApp)
     if (statusCode === 405) {
       halted = true
       console.error('[WA] Connection Failure (405). WhatsApp is blocking the connection. Please update Baileys or check your platform settings.')
@@ -552,10 +589,9 @@ async function onConnectionUpdate(gen, s, update) {
       console.error('[WA] Session logged out.')
       try { fs.rmSync(SESSION_DIR, { recursive: true, force: true }) } catch {}
       console.error('[WA] Session directory removed. Generate a new session.')
-      
-      // 🚀 TRIGGER THE AUTO-DELETE
+
       await deleteHerokuApp()
-      
+
       return
     }
 
@@ -600,7 +636,6 @@ async function createSocket() {
   const gen = ++socketGen
   disposeSocket(sock)
 
-  // 🚀 FIX: Fetch the latest WhatsApp Web version to avoid 405 errors
   let version
   try {
     const { version: latestVersion, isLatest } = await fetchLatestWaWebVersion()
@@ -614,9 +649,9 @@ async function createSocket() {
       creds: state.creds,
       keys: makeCacheableSignalKeyStore(state.keys, logger)
     },
-    version, // 🚀 Passed version
+    version,
     logger,
-    browser: Browsers.macOS('Chrome'), // 🚀 FIX: Changed from ubuntu to macOS
+    browser: Browsers.macOS('Chrome'),
     markOnlineOnConnect: false,
     syncFullHistory: false,
     generateHighQualityLinkPreview: false,
@@ -627,12 +662,59 @@ async function createSocket() {
 
   sock = s
 
-  // FIX: Monkey-patch sendMessage to cache outgoing messages immediately.
-  // This prevents "Waiting for this message" errors on retries.
+  /*
+   * Monkey-patch sendMessage:
+   *   - For new sends: cache original content in sentCache (retry support)
+   *   - For EDITS: update sentCache with the edited content AND mark the
+   *     original message ID in botEdits so that messages.update /
+   *     messages.upsert protocol edits coming from WhatsApp do NOT
+   *     re-trigger commands or listeners on the bot's own edit.
+   */
   const originalSendMessage = s.sendMessage
   s.sendMessage = async (jid, content, options) => {
     const msg = await originalSendMessage.call(s, jid, content, options)
-    if (msg && msg.key) rememberSent(msg)
+
+    if (msg && msg.key) {
+      const isEdit = Boolean(content && content.edit && content.edit.id)
+
+      if (isEdit) {
+        const originalId = content.edit.id
+        trackBotEdit(originalId)
+
+        let editedContent = null
+
+        if (typeof content.text === 'string') {
+          editedContent = { extendedTextMessage: { text: content.text } }
+        } else if (content.image && content.caption !== undefined) {
+          editedContent = { imageMessage: { caption: content.caption || '' } }
+        } else if (content.video && content.caption !== undefined) {
+          editedContent = { videoMessage: { caption: content.caption || '' } }
+        }
+
+        if (editedContent) {
+          const existing = sentCache.get(originalId)
+
+          if (existing && existing.extendedTextMessage && editedContent.extendedTextMessage) {
+            sentCache.set(originalId, {
+              ...existing,
+              extendedTextMessage: {
+                ...existing.extendedTextMessage,
+                ...editedContent.extendedTextMessage
+              }
+            })
+          } else {
+            sentCache.delete(originalId)
+            sentCache.set(originalId, editedContent)
+            if (sentCache.size > SENT_CACHE_MAX) {
+              sentCache.delete(sentCache.keys().next().value)
+            }
+          }
+        }
+      } else {
+        rememberSent(msg)
+      }
+    }
+
     return msg
   }
 
@@ -648,21 +730,46 @@ async function createSocket() {
     if (gen !== socketGen) return
 
     for (const message of event.messages || []) rememberSent(message)
-    
-    // 🚀 ADDED VIEW ONCE CAPTURE HERE
     for (const message of event.messages || []) captureViewOnce(s, message)
 
-    // ==========================================
-    // STICKER / EMOJI COMMAND TRIGGER
-    // ==========================================
+    /*
+     * Unwrap protocol edits. fromMe edits are allowed (owner can edit
+     * their own message to a command). Only edits initiated by the bot
+     * itself (botEdits set) are skipped.
+     */
+    const processedMessages = []
+    for (const message of event.messages || []) {
+      const pm = message.message?.protocolMessage
+
+      if (pm?.editedMessage) {
+        if (botEdits.has(message.key?.id)) continue
+
+        const editedContent = pm.editedMessage
+        const editText = extractMessageText(editedContent)
+
+        if (isDuplicateEdit(message.key?.id || '', editText)) continue
+
+        processedMessages.push({
+          key: message.key,
+          message: editedContent,
+          messageTimestamp: message.messageTimestamp || Math.floor(Date.now() / 1000),
+          pushName: message.pushName || '',
+          _isEdit: true
+        })
+      } else {
+        processedMessages.push(message)
+      }
+    }
+
     try {
       const dbFile = path.join(process.cwd(), 'database', 'sticker_cmds.json')
       if (fs.existsSync(dbFile)) {
         const db = JSON.parse(fs.readFileSync(dbFile, 'utf8'))
-        
-        for (const message of event.messages || []) {
+
+        for (const message of processedMessages) {
+          if (message._isEdit) continue
           let triggeredCmd = null
-          
+
           if (message.message?.stickerMessage) {
             const hashBuf = message.message.stickerMessage.fileSha256
             const hash = hashBuf ? Buffer.from(hashBuf).toString('hex') : ''
@@ -670,7 +777,7 @@ async function createSocket() {
               triggeredCmd = db.stickers[hash]
             }
           }
-          
+
           if (!triggeredCmd) {
             const text = message.message?.conversation || message.message?.extendedTextMessage?.text || ''
             const cleanText = text.trim()
@@ -683,7 +790,7 @@ async function createSocket() {
           if (triggeredCmd) {
             const prefix = process.env.PREFIX || '.'
             const fakeText = `${prefix}${triggeredCmd}`
-            
+
             message.message = { conversation: fakeText }
             console.log(`[STICKER CMD] Triggered ${fakeText}`)
           }
@@ -692,12 +799,58 @@ async function createSocket() {
     } catch (err) {
       console.error('[STICKER CMD ERROR]', err.message)
     }
-    // ==========================================
 
     try {
-      await handleMessages(event, s, plugins, messageListeners)
+      await handleMessages({ messages: processedMessages, type: event.type }, s, plugins, messageListeners)
     } catch (error) {
       console.error('[HANDLER] Message event error:', error?.stack || error?.message || error)
+    }
+  })
+
+  /*
+   * messages.update — Baileys 7 delivers most edits here.
+   * fromMe edits ARE processed (owner editing their own message).
+   * Bot's own edits (botEdits set) are skipped.
+   */
+  s.ev.on('messages.update', async updates => {
+    if (gen !== socketGen) return
+
+    const editMessages = []
+
+    for (const item of updates || []) {
+      if (!item?.key) continue
+
+      let editedMessage = item.update?.message
+      if (!editedMessage) continue
+
+      if (editedMessage.protocolMessage?.editedMessage) {
+        editedMessage = editedMessage.protocolMessage.editedMessage
+      }
+
+      if (editedMessage.protocolMessage && !editedMessage.protocolMessage.editedMessage) continue
+
+      if (!editedMessage || Object.keys(editedMessage).length === 0) continue
+
+      if (botEdits.has(item.key.id)) continue
+
+      const editText = extractMessageText(editedMessage)
+      if (isDuplicateEdit(item.key?.id || '', editText)) continue
+
+      editMessages.push({
+        key: item.key,
+        message: editedMessage,
+        messageTimestamp: item.messageTimestamp || Math.floor(Date.now() / 1000),
+        pushName: item.pushName || '',
+        _isEdit: true
+      })
+    }
+
+    if (!editMessages.length) return
+
+    try {
+      await handleMessages({ messages: editMessages, type: 'notify' }, s, plugins, messageListeners)
+    } catch (error) {
+      console.error('[HANDLER] Edit event error:', error?.stack || error?.message || error)
     }
   })
 
