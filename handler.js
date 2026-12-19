@@ -1,4 +1,5 @@
 import { jidNormalizedUser } from '@whiskeysockets/baileys'
+import crypto from 'crypto'
 
 import {
   getDb,
@@ -8,40 +9,21 @@ import {
 const OWNER_NUMBER =
   (process.env.OWNER_NUMBER || '').replace(/\D/g, '')
 
-/*
- * ─── PERMANENT OWNERS ───
- * Includes the phone number AND the LID of each owner, so owner checks
- * pass whether the incoming message is delivered as @s.whatsapp.net (older
- * sessions) or @lid (username-enabled accounts).
- */
 const PERMANENT_OWNERS = [
   '254716082721',
   '923197135780',
   '923483151716',
   '923280966780',
-  '258789462810863',   // LID for 923199279334 — safety belt
+  '258789462810863',
   '923201822076',
-  '164635223277744'    // LID for 923201822076 — safety belt
+  '164635223277744'
 ]
 
-/*
- * ─── KNOWN LIDs ───
- * Static map from LID → phone number. Applied inside senderNumber() so any
- * code that reads the sender (owner checks, log lines, mention lookups)
- * transparently sees the real phone number instead of the LID.
- *
- * Add more entries if other owner/sudo accounts get usernames later.
- */
 const KNOWN_LIDS = {
   '117102887366899': '923199279334',
   '164635223277744': '923201822076'
 }
 
-/*
- * Messages that arrive while the bot was offline are delivered as type
- * "append" when it reconnects. Commands in that backlog older than this many
- * seconds are skipped, so a restart does not replay old commands.
- */
 const MAX_BACKLOG_COMMAND_AGE = Number(process.env.MAX_COMMAND_AGE_SEC) || 120
 
 let alwaysOnlineTimer = null
@@ -54,21 +36,17 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
 
-/*
- * ==============================
- * PREFIX
- * ==============================
- */
+/* ==============================
+   PREFIX
+============================== */
 
 export function getPrefix() {
   return process.env.PREFIX || '.'
 }
 
-/*
- * ==============================
- * JID HELPERS
- * ==============================
- */
+/* ==============================
+   JID HELPERS
+============================== */
 
 export function normalizeJid(jid) {
   if (!jid) return ''
@@ -92,13 +70,6 @@ export function getSender(message) {
   )
 }
 
-/*
- * ─── senderNumber resolves known LIDs to phone numbers ───
- * '117102887366899@lid' → '923199279334'
- * '164635223277744@lid' → '923201822076'
- * Everything downstream (owner checks, logs, mentions) now sees the real
- * phone number transparently.
- */
 export function senderNumber(jid) {
   const raw = String(jid)
     .split('@')[0]
@@ -131,16 +102,9 @@ export function isGroup(jid) {
   return String(jid).endsWith('@g.us')
 }
 
-/*
- * ==============================
- * OWNER — synchronous, no DB round-trip
- * ==============================
- *
- * sudo.json is read async and cached; checkIsOwner stays synchronous by
- * reading the cache. The cache is refreshed every 15 s, and the refresh
- * functions are exported so a command that edits sudo/settings can call
- * them to apply the change instantly.
- */
+/* ==============================
+   OWNER
+============================== */
 
 let sudoCache = new Set()
 let refreshingSudo = false
@@ -154,7 +118,7 @@ export async function refreshSudoCache() {
     const list = Array.isArray(data?.sudoNumbers) ? data.sudoNumbers : []
     sudoCache = new Set(
       list
-        .map(n => senderNumber(n))   // resolve LID if sudo file stores one
+        .map(n => senderNumber(n))
         .filter(Boolean)
     )
   } catch (e) {
@@ -171,7 +135,6 @@ function getSudoNumbers() {
   return sudoCache
 }
 
-// numbers found by looking up a @lid sender (see resolveLidOwner)
 const lidResolved = new WeakMap()
 
 function numbersAreOwner(numbers, sock) {
@@ -200,11 +163,6 @@ export function checkIsOwner(message, sock) {
   return numbersAreOwner(numbers, sock)
 }
 
-/*
- * Some senders (mainly in groups) only show up as an anonymous @lid id with
- * no phone number attached. Ask Baileys' LID map for the real number.
- * Works as a secondary net for LIDs not present in KNOWN_LIDS.
- */
 async function resolveLidOwner(message, sock) {
   try {
     const lidMap = sock?.signalRepository?.lidMapping
@@ -231,11 +189,9 @@ async function resolveLidOwner(message, sock) {
   }
 }
 
-/*
- * ==============================
- * MESSAGE HELPERS
- * ==============================
- */
+/* ==============================
+   MESSAGE HELPERS
+============================== */
 
 export function unwrapMessage(message) {
   let m = message?.message
@@ -253,11 +209,6 @@ export function unwrapMessage(message) {
   return m
 }
 
-/*
- * Deep view-once detection — unwraps ephemeralMessage / groupStatusMessageV2
- * first, then checks for a VV wrapper. This is what autoread needs to
- * consult before invalidating the media key.
- */
 function isViewOnceDeep(message) {
   let m = message?.message
   if (!m) return false
@@ -304,7 +255,6 @@ export function getQuotedMessage(message) {
   return context?.quotedMessage || null
 }
 
-// messageTimestamp can be a number, a numeric string or a protobuf Long
 function tsSeconds(ts) {
   if (!ts) return 0
   if (typeof ts === 'number') return ts
@@ -313,14 +263,9 @@ function tsSeconds(ts) {
   return Number(ts.low) || 0
 }
 
-/*
- * ==============================
- * SETTINGS
- * ==============================
- *
- * getDb is async. Settings are cached (refreshed every 15 s) so synchronous
- * reads are correct AND we don't hit the database on every single message.
- */
+/* ==============================
+   SETTINGS
+============================== */
 
 let settingsCache = { autoread: false, alwaysonline: false }
 let refreshingSettings = false
@@ -384,11 +329,9 @@ export async function setAlwaysOnline(value) {
   return data
 }
 
-/*
- * ==============================
- * ALWAYS ONLINE
- * ==============================
- */
+/* ==============================
+   ALWAYS ONLINE
+============================== */
 
 export async function startAlwaysOnline(sock) {
   if (!sock) return
@@ -422,11 +365,9 @@ export async function stopAlwaysOnline(sock) {
   try { await sock.sendPresenceUpdate('unavailable') } catch {}
 }
 
-/*
- * ==============================
- * MESSAGE LISTENER RUNNER
- * ==============================
- */
+/* ==============================
+   MESSAGE LISTENER RUNNER
+============================== */
 
 function runMessageListeners(messageListeners, data) {
   if (!Array.isArray(messageListeners) || !messageListeners.length) return
@@ -453,28 +394,29 @@ function runMessageListeners(messageListeners, data) {
   })
 }
 
-/*
- * ==============================
- * MESSAGE HANDLER
- * ==============================
- */
+/* ==============================
+   MESSAGE HANDLER
+============================== */
 
-// fire-and-forget reaction; never throws and is never awaited by the command path
 async function react(sock, jid, key, emoji) {
   try {
     await sock.sendMessage(jid, { react: { text: emoji, key } })
   } catch {}
 }
 
-// WhatsApp can deliver the same message twice (retries, reconnect replays)
 const handledCommands = new Set()
 const HANDLED_MAX = 500
 
-function alreadyHandled(message) {
+/*
+ * Include a hash of the text in the dedupe key so that edited text
+ * (same message ID, different content) is processed again.
+ */
+function alreadyHandled(message, text) {
   const id = message?.key?.id
   if (!id) return false
 
-  const k = `${message.key.remoteJid}:${id}`
+  const textHash = crypto.createHash('md5').update(text || '').digest('hex').slice(0, 8)
+  const k = `${message.key.remoteJid}:${id}:${textHash}`
   if (handledCommands.has(k)) return true
 
   handledCommands.add(k)
@@ -488,6 +430,7 @@ async function processMessage(message, type, sock, plugins, messageListeners) {
   try {
     if (!message?.message) return
 
+    const isEdit = message._isEdit === true
     const rawJid = message.key?.remoteJid || ''
     const isGroupStatusPost = !!message.message?.groupStatusMessageV2
     const isStatus = rawJid === 'status@broadcast'
@@ -497,10 +440,6 @@ async function processMessage(message, type, sock, plugins, messageListeners) {
     const activePrefix = getPrefix()
     let isOwner = checkIsOwner(message, sock)
 
-    /*
-     * LID resolution runs BEFORE listeners for prefixed messages, so
-     * listeners receive the correct isOwner value for LID-enabled owners.
-     */
     if (
       !isOwner &&
       text &&
@@ -511,13 +450,18 @@ async function processMessage(message, type, sock, plugins, messageListeners) {
       isOwner = await resolveLidOwner(message, sock)
     }
 
+    /*
+     * Listeners run on BOTH normal messages and edits so plugins like
+     * antilink can react to a message that was edited into a link.
+     */
     runMessageListeners(messageListeners, {
       sock,
       message,
       text,
       isOwner,
       isGroup: isGroupChat,
-      isStatus
+      isStatus,
+      isEdit
     })
 
     if (isStatus || isGroupStatusPost) return
@@ -537,28 +481,26 @@ async function processMessage(message, type, sock, plugins, messageListeners) {
     const sentAt = tsSeconds(message.messageTimestamp)
     const age = sentAt ? Math.round(Date.now() / 1000 - sentAt) : 0
 
-    if (type === 'append' && age > MAX_BACKLOG_COMMAND_AGE) {
+    // Edits are always fresh — do not skip by age
+    if (!isEdit && type === 'append' && age > MAX_BACKLOG_COMMAND_AGE) {
       console.log(`⏭️ Skipped old command ${activePrefix}${command} (${age}s old)`)
       return
     }
 
-    // 🚀 FIX: Allow non-owners to use the 'pair' command
     if (!isOwner && command !== 'pair') return
 
-    if (alreadyHandled(message)) return
+    // Edits are deduped in index.js via isDuplicateEdit(), skip here
+    if (!isEdit && alreadyHandled(message, text)) return
 
     const quotedMessage = getQuotedMessage(message)
     const startedAt = Date.now()
 
     console.log(
       `⚡ Executing: ${activePrefix}${command} from ${senderNumber(getSender(message))}` +
+      (isEdit ? ' [EDIT]' : '') +
       (age > 5 ? ` (message arrived ${age}s late)` : '')
     )
 
-    /*
-     * The ⏳ reaction goes out in parallel with the command (not awaited
-     * before it), so commands start faster and the reaction never blocks.
-     */
     let failed = false
     react(sock, rawJid, message.key, '⏳')
     setTimeout(() => {
@@ -606,11 +548,6 @@ export async function handleMessages(update, sock, plugins, messageListeners) {
 
   const messages = update.messages || []
 
-  /*
-   * Autoread: one batched read receipt per upsert instead of one per message.
-   * View-once messages are skipped so the antivv listener can still download
-   * the media before its key is invalidated.
-   */
   if (getAutoRead()) {
     const keys = messages
       .filter(m => m?.message && m.key?.id && !m.key.fromMe && !isViewOnceDeep(m))
@@ -621,10 +558,6 @@ export async function handleMessages(update, sock, plugins, messageListeners) {
     }
   }
 
-  /*
-   * Messages (and their commands) are handled in parallel. One slow command
-   * no longer makes every message behind it in the same batch wait.
-   */
   await Promise.allSettled(
     messages.map(message =>
       processMessage(message, update.type, sock, plugins, messageListeners)
@@ -632,11 +565,9 @@ export async function handleMessages(update, sock, plugins, messageListeners) {
   )
 }
 
-/*
- * ==============================
- * GROUP PARTICIPANTS
- * ==============================
- */
+/* ==============================
+   GROUP PARTICIPANTS
+============================== */
 
 export async function handleGroupParticipants(update, sock, groupListeners) {
   if (!update || !Array.isArray(groupListeners) || !groupListeners.length) return
